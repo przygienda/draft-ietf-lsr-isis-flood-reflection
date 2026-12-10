@@ -61,24 +61,19 @@
             <t>
                 This document defines a database fingerprinting mechanism that allows for quick
                 validation of database synchronization across all nodes. A node implementing this
-                specification computes a fingerprint over all fragments per level. Alongside the
+                specification computes a fingerprint over live fragments per level. Alongside the
                 fingerprint itself, the node reports the time elapsed since the fingerprint value
                 last changed, i.e. since the most recent recomputation that produced a value
                 differing from the previous one. This facilitates measurement of flooding
                 behavior across the network.
             </t>
             <t>
-                The fingerprint includes all LSP fragments held in the level's LSDB,
-                including purged LSPs retained for ZeroAgeLifetime
-                <xref target="ISO10589"/>. For an LSP whose Remaining Lifetime is zero,
-                the checksum and length inputs to its fingerprint component
-                <bcp14>MUST</bcp14> both be treated as zero; the LSP ID and sequence
-                number remain included. A purge contributes to the fingerprint until it
-                is removed from the LSDB. This normalization applies only to fingerprint
-                computation and does not change the LSP's on-wire fields. Local
-                placeholders that do not represent an LSP, such as entries created to
-                request a missing LSP in response to an SNP, <bcp14>MUST NOT</bcp14>
-                contribute to the fingerprint. An actual LSP is not excluded merely
+                The fingerprint includes all live LSP fragments held in the level's
+                LSDB. LSPs whose Remaining Lifetime is zero, including purges retained
+                for ZeroAgeLifetime <xref target="ISO10589"/>, <bcp14>MUST NOT</bcp14>
+                contribute. Local placeholders that do not represent an LSP, such as
+                entries created to request a missing LSP in response to an SNP, likewise
+                <bcp14>MUST NOT</bcp14> contribute. A live LSP is not excluded merely
                 because its checksum or length is zero.
             </t>
             <t>
@@ -88,8 +83,8 @@
             <t>
                 The fingerprint <bcp14>MUST</bcp14> be updated when an LSP is added,
                 removed, or changes in a way that changes its contribution. In particular,
-                expiry or purging replaces the previous contribution with the normalized
-                purge contribution; removal after ZeroAgeLifetime removes that contribution.
+                expiry or purging removes the previous live contribution; subsequent
+                removal of the retained purge does not change the fingerprint.
                 A placeholder becoming an LSP, or an LSP becoming a placeholder, likewise
                 requires the corresponding contribution to be added or removed. Changes to
                 the LSP ID, sequence number, checksum, length, or purge state can affect the
@@ -106,6 +101,17 @@
                 contribution is XORed out. Recomputing the contribution from the changed
                 LSP and XORing that out instead silently corrupts the fingerprint, and the
                 error persists until the next full walk.
+            </t>
+            <t>
+                Nodes can retain purges for different periods or retain purges with
+                different sequence numbers. Excluding them avoids fingerprint differences
+                that reflect only this temporary purge state. A live LSP present on one
+                node and absent or purged on another normally produces a difference,
+                subject to fingerprint collisions; ordinary IS-IS flooding and SNP
+                processing can then reconcile the live LSP and any retained purge according
+                to their sequence numbers. A purge that has already expired cannot protect
+                against a subsequently received stale live LSP. Equal fingerprints do not
+                establish that nodes hold identical purges or identical live databases.
             </t>
         </section>
 
@@ -315,22 +321,19 @@ module ietf-isis-db-fingerprint {
            level.
 
            The fingerprint is computed by XOR-combining a per-LSP
-           component value for each LSP in the level's LSDB,
-           including purges retained during ZeroAgeLifetime. Local
-           placeholders that do not represent an LSP MUST NOT
-           contribute. For an LSP whose Remaining Lifetime is zero,
-           the checksum and length inputs MUST be treated as zero
-           for this calculation; this does not change the on-wire
-           LSP. An actual LSP is not excluded merely because its
-           checksum or length is zero.
+           component value for each live LSP in the level's LSDB.
+           Purges and local placeholders that do not represent an
+           LSP MUST NOT contribute. A live LSP is not excluded
+           merely because its checksum or length is zero.
            The per-LSP component value is derived from the LSP
            identifier, sequence number, checksum, and length, as
            specified in Appendix A of RFC XXXX.
 
            The fingerprint is intended for detecting potential LSDB
-           synchronization differences. Different values indicate
-           different LSDB contents; identical values do not guarantee
-           equivalence due to possible collisions.";
+           synchronization differences among live LSPs. Different
+           values indicate different live LSDB contents; identical
+           values do not guarantee equivalence due to possible
+           collisions and do not indicate purge equivalence.";
       }
       leaf last-update {
         type uint32;
@@ -492,11 +495,9 @@ module ietf-isis-db-fingerprint {
         <section title="Checksum Reference Algorithm" anchor="csum_algo">
 
             <t>
-                The following component algorithm is applied to actual LSDB LSPs, not
-                local placeholders. In this example, <tt>is_purge()</tt> indicates that
-                the LSP's Remaining Lifetime is zero, and <tt>raw.len()</tt> is its PDU
-                length. The checksum and length are normalized only as inputs to this
-                calculation for such an LSP.
+                The following component algorithm is applied only to live LSDB LSPs,
+                not purges or local placeholders. The caller is responsible for this
+                eligibility check. In this example, <tt>raw.len()</tt> is the PDU length.
             </t>
             <figure>
                 <artwork align="center" name="" type="" alt=""><![CDATA[
@@ -520,12 +521,10 @@ module ietf-isis-db-fingerprint {
             result <<= 8;
             result ^= *i as u64;
         }
-        if !self.is_purge() {
-            // Fragment checksum and advertised PDU length.
-            result ^= (self.cksum as u64) << 48;
-            result ^= (self.raw.len() as u64) << 32;
-        }
-        // Fold the sequence number in explicitly, including for purges.
+        // Fragment checksum and advertised PDU length.
+        result ^= (self.cksum as u64) << 48;
+        result ^= (self.raw.len() as u64) << 32;
+        // Fold the sequence number in explicitly.
         result ^= self.seqno as u64;
         result
     }
